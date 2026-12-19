@@ -1,0 +1,56 @@
+name: Video Bot
+
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: "YouTube / Facebook video link"
+        required: true
+      mode:
+        description: "short ya long"
+        type: choice
+        options: [short, long]
+        default: short
+      upload:
+        description: "YouTube + Buffer par upload karna hai?"
+        type: boolean
+        default: true
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: ffmpeg aur Hindi font
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-core
+
+      - name: Python packages
+        run: |
+          pip install yt-dlp faster-whisper requests \
+            google-api-python-client google-auth
+
+      - name: Bot chalao
+        env:
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          BUFFER_TOKEN: ${{ secrets.BUFFER_TOKEN }}
+          BUFFER_PROFILE_IDS: ${{ secrets.BUFFER_PROFILE_IDS }}
+          PRIVACY: private
+        run: |
+          if [ "${{ inputs.upload }}" = "true" ]; then UP="--upload"; else UP=""; fi
+          python video_bot.py --url "${{ inputs.url }}" --mode "${{ inputs.mode }}" $UP
+
+      - name: Videos save karo
+        uses: actions/upload-artifact@v4
+        with:
+          name: videos
+          path: out/*.mp4
