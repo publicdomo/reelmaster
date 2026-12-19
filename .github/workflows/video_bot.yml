@@ -32,13 +32,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ffmpeg fonts-noto-core
 
-      - name: Python packages
+            - name: Python packages
         run: |
-          pip install yt-dlp faster-whisper requests \
+          pip install -U "yt-dlp[default]" faster-whisper requests \
             google-api-python-client google-auth
 
       - name: Bot chalao
         env:
+          VIDEO_URL: ${{ inputs.url }}
+          MODE: ${{ inputs.mode }}
+          UPLOAD: ${{ inputs.upload }}
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
@@ -46,11 +49,14 @@ jobs:
           BUFFER_PROFILE_IDS: ${{ secrets.BUFFER_PROFILE_IDS }}
           PRIVACY: private
         run: |
-          if [ "${{ inputs.upload }}" = "true" ]; then UP="--upload"; else UP=""; fi
-          python video_bot.py --url "${{ inputs.url }}" --mode "${{ inputs.mode }}" $UP
+          UP=""
+          if [ "$UPLOAD" = "true" ]; then UP="--upload"; fi
+          python video_bot.py --url "$VIDEO_URL" --mode "$MODE" $UP
 
       - name: Videos save karo
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: videos
           path: out/*.mp4
+          if-no-files-found: ignore
