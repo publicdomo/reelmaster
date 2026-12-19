@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       url:
-        description: "YouTube / Facebook video link (poora link)"
+        description: "Video ka poora link (YouTube / Facebook / direct .mp4)"
         required: true
       title:
-        description: "Apna title (khali chhodo = video ka original title). Parts: 'Title Part 1', 'Title Part 2'..."
+        description: "Apna title, bina 'Part' ke (khali = video ka original title). Parts: 'Title Part 1', 'Title Part 2'..."
         required: false
         default: ""
       mode:
@@ -16,16 +16,24 @@ on:
         options: [short, long]
         default: short
       part_sec:
-        description: "Har Short kitne second ka (short mode me)"
+        description: "Har Short kitne second ka"
         required: false
         default: "30"
+      start_part:
+        description: "Kaunse part number se shuru karna hai (pehli baar 1; agli baar run ke aakhir me bataya number)"
+        required: false
+        default: "1"
+      max_parts:
+        description: "Is run me kitne parts banane hain (Buffer queue ke liye 10; 0 = saare)"
+        required: false
+        default: "10"
       whisper:
         description: "Subtitle model: tiny (sabse tez) / base (tez) / small (behtar Hindi, bahut dheema)"
         type: choice
         options: [tiny, base, small]
         default: base
       upload:
-        description: "YouTube + Buffer par upload karna hai?"
+        description: "Buffer queue me daalna hai? (Instagram + Facebook)"
         type: boolean
         default: false
 
@@ -47,8 +55,7 @@ jobs:
 
       - name: Python packages
         run: |
-          pip install -U "yt-dlp[default]" faster-whisper requests \
-            google-api-python-client google-auth
+          pip install -U "yt-dlp[default]" faster-whisper requests
 
       - name: Bot chalao
         env:
@@ -56,15 +63,13 @@ jobs:
           VIDEO_TITLE: ${{ inputs.title }}
           MODE: ${{ inputs.mode }}
           PART_SEC: ${{ inputs.part_sec }}
+          START_PART: ${{ inputs.start_part }}
+          MAX_PARTS: ${{ inputs.max_parts }}
           WHISPER_MODEL: ${{ inputs.whisper }}
-          PYTHONUNBUFFERED: "1"
           UPLOAD: ${{ inputs.upload }}
-          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
-          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
-          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
-          BUFFER_TOKEN: ${{ secrets.BUFFER_TOKEN }}
-          BUFFER_PROFILE_IDS: ${{ secrets.BUFFER_PROFILE_IDS }}
-          PRIVACY: private
+          BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+          BUFFER_CHANNEL_IDS: ${{ secrets.BUFFER_CHANNEL_IDS }}
+          PYTHONUNBUFFERED: "1"
         run: |
           UP=""
           if [ "$UPLOAD" = "true" ]; then UP="--upload"; fi
