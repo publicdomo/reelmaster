@@ -4,17 +4,25 @@ on:
   workflow_dispatch:
     inputs:
       url:
-        description: "YouTube / Facebook video link"
+        description: "YouTube / Facebook video link (poora link)"
         required: true
+      title:
+        description: "Apna title (khali chhodo = video ka original title). Parts: 'Title Part 1', 'Title Part 2'..."
+        required: false
+        default: ""
       mode:
-        description: "short ya long"
+        description: "short (parts me) ya long (poori video)"
         type: choice
         options: [short, long]
         default: short
+      part_sec:
+        description: "Har Short kitne second ka (short mode me)"
+        required: false
+        default: "30"
       upload:
         description: "YouTube + Buffer par upload karna hai?"
         type: boolean
-        default: true
+        default: false
 
 jobs:
   run:
@@ -32,7 +40,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ffmpeg fonts-noto-core
 
-            - name: Python packages
+      - name: Python packages
         run: |
           pip install -U "yt-dlp[default]" faster-whisper requests \
             google-api-python-client google-auth
@@ -40,7 +48,9 @@ jobs:
       - name: Bot chalao
         env:
           VIDEO_URL: ${{ inputs.url }}
+          VIDEO_TITLE: ${{ inputs.title }}
           MODE: ${{ inputs.mode }}
+          PART_SEC: ${{ inputs.part_sec }}
           UPLOAD: ${{ inputs.upload }}
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
@@ -51,7 +61,7 @@ jobs:
         run: |
           UP=""
           if [ "$UPLOAD" = "true" ]; then UP="--upload"; fi
-          python video_bot.py --url "$VIDEO_URL" --mode "$MODE" $UP
+          python video_bot.py --url "$VIDEO_URL" --title "$VIDEO_TITLE" --mode "$MODE" $UP
 
       - name: Videos save karo
         if: always()
