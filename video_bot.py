@@ -94,9 +94,21 @@ def duration(path):
 
 # ---------- 2. Subtitles (local Whisper) ----------
 def transcribe(video):
+    print(f"    Whisper model: {WHISPER_MODEL} (CPU par, thoda time lagega)", flush=True)
     model = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8")
-    segs, _ = model.transcribe(str(video), language=LANG, vad_filter=True)
-    return [(s.start, s.end, s.text.strip()) for s in segs]
+    segs, info = model.transcribe(str(video), language=LANG, vad_filter=True, beam_size=1)
+    total = getattr(info, "duration", 0) or 0
+    print(f"    Video {total:.0f} sec ki hai, bhasha: {info.language}", flush=True)
+    out, last = [], -1
+    for s in segs:
+        out.append((s.start, s.end, s.text.strip()))
+        if total:
+            pct = int(s.end * 100 / total)
+            if pct // 10 != last // 10:           # har 10% par ek line
+                last = pct
+                print(f"    Subtitles: {min(pct, 100)}% ho gaya", flush=True)
+    print(f"    {len(out)} subtitle lines bani", flush=True)
+    return out
 
 
 def ts(t):
