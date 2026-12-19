@@ -12,6 +12,7 @@ import argparse
 import subprocess
 from pathlib import Path
 
+import re
 import requests
 import yt_dlp
 from faster_whisper import WhisperModel
@@ -32,7 +33,13 @@ def run(cmd):
 
 
 # ---------- 1. Download ----------
+import re
+
 def download(url):
+    url = url.strip().strip('"').strip("'")
+    if not re.match(r"^https?://", url):
+        raise SystemExit(f"Galat link: {url!r}. Poora link daalo, https:// ke saath.")
+
     opts = {
         "format": "bv*[height<=1080]+ba/b[height<=1080]/b",
         "merge_output_format": "mp4",
@@ -42,8 +49,11 @@ def download(url):
     }
     if Path("cookies.txt").exists():              # FB private video ke liye
         opts["cookiefile"] = "cookies.txt"
-    with yt_dlp.YoutubeDL(opts) as y:
-        info = y.extract_info(url, download=True)
+    try:
+        with yt_dlp.YoutubeDL(opts) as y:
+            info = y.extract_info(url, download=True)
+    except yt_dlp.utils.DownloadError as e:
+        raise SystemExit(f"Download fail: {e}\nLink check karo (video public hai? link poora hai?)")
     return WORK / "source.mp4", info.get("title", "Video")
 
 
