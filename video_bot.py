@@ -1,18 +1,23 @@
 #!/usr/bin/env python3
 """
-Video Bot: YT/FB link -> subtitles -> Shorts parts ya Long video -> YouTube + Buffer
-Bina Gemini/Groq API ke. Subtitle ke liye local faster-whisper use hota hai.
+Video Bot: YT/FB link -> subtitles -> 30 sec ke Shorts parts (ya Long video) -> YouTube + Buffer
+
+Subtitle ke liye local faster-whisper use hota hai (koi paid API nahi).
 
 Use:
   python video_bot.py --url "LINK" --mode short
+  python video_bot.py --url "LINK" --mode short --title "Mera Title" --upload
   python video_bot.py --url "LINK" --mode long --upload
+
+Title diya to har part ka title banega:  "Mera Title Part 1 #Shorts", "Mera Title Part 2 #Shorts" ...
+Title nahi diya to video ka original title use hoga.
 """
 import os
+import re
 import argparse
 import subprocess
 from pathlib import Path
 
-import re
 import requests
 import yt_dlp
 from faster_whisper import WhisperModel
@@ -22,8 +27,9 @@ OUT = Path("out")
 WORK.mkdir(exist_ok=True)
 OUT.mkdir(exist_ok=True)
 
-PART_SEC = int(os.getenv("PART_SEC", "55"))      # Shorts ka ek part kitne second ka
-WHISPER_MODEL = os.getenv("WHISPER_MODEL", "small")
+PART_SEC = int(os.getenv("PART_SEC") or "30")     # Shorts ka ek part kitne second ka (default 30)
+MIN_TAIL = 5                                      # isse chhota bacha hua tukda pichhle part me jod diya jata hai
+WHISPER_MODEL = os.getenv("WHISPER_MODEL") or "small"
 LANG = os.getenv("VIDEO_LANG") or None            # "hi" / "en" / khali = auto
 FONT = "Noto Sans Devanagari"
 
@@ -32,13 +38,16 @@ def run(cmd):
     subprocess.run(cmd, check=True)
 
 
-# ---------- 1. Download ----------
-import re
+def clean_title(t):
+    """Title se extra space / nayi line hatao."""
+    return re.sub(r"\s+", " ", (t or "")).strip()
 
+
+# ---------- 1. Download ----------
 def download(url):
     url = url.strip().strip('"').strip("'")
     if not re.match(r"^https?://", url):
-        raise SystemExit(f"Galat link: {url!r}. Poora link daalo, https:// ke saath.")
+        raise SystemExit(f"Galat link: {url!r}\nPoora link daalo, https:// ke saath.")
 
     opts = {
         "format": "bv*[height<=1080]+ba/b[height<=1080]/b",
@@ -53,8 +62,10 @@ def download(url):
         with yt_dlp.YoutubeDL(opts) as y:
             info = y.extract_info(url, download=True)
     except yt_dlp.utils.DownloadError as e:
-        raise SystemExit(f"Download fail: {e}\nLink check karo (video public hai? link poora hai?)")
-    return WORK / "source.mp4", info.get("title", "Video")
+        raise SystemExit(
+            f"Download fail hua: {e}\n"
+            "Check karo: link poora hai? video public hai? (private FB video ke liye cookies.txt chahiye)")
+    return WORK / "source.mp4", clean_title(info.get("title")) or "Video"
 
 
 def duration(path):
@@ -100,7 +111,9 @@ def style(size, margin):
 
 def render(src, srt, out, start, length, mode):
     if mode == "short":
-        vf = "crop=ih*9/16:ih,scale=1080:1920"
+        # kisi bhi size ki video ko 9:16 (1080x1920) me bharo, beech se crop
+        vf = ("scale=1080:1920:force_original_aspect_ratio=increase,"
+              "crop=1080:1920")
         st = style(14, 70)
     else:
         vf = ("scale=1920:1080:force_original_aspect_ratio=decrease,"
@@ -113,27 +126,39 @@ def render(src, srt, out, start, length, mode):
          "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(out)])
 
 
+def split_points(total, part_sec):
+    """Video ko part_sec ke tukdon me baanto. Bacha hua chhota tukda pichhle part me mil jata hai."""
+    parts = []
+    start = 0.0
+    while start < total:
+        end = min(start + part_sec, total)
+        parts.append([start, end])
+        start = end
+    if len(parts) > 1 and (parts[-1][1] - parts[-1][0]) < MIN_TAIL:
+        parts[-2][1] = parts[-1][1]
+        parts.pop()
+    return parts
+
+
 def make_videos(src, segments, mode):
     total = duration(src)
     results = []
     if mode == "short":
-        count, start = 1, 0.0
-        while start < total:
-            end = min(start + PART_SEC, total)
-            if end - start < 5:                    # bahut chhota tukda chhod do
-                break
-            srt = WORK / f"part{count}.srt"
+        parts = split_points(total, PART_SEC)
+        print(f"Total {total:.0f} sec -> {len(parts)} parts ({PART_SEC} sec ke)")
+        for i, (start, end) in enumerate(parts, 1):
+            srt = WORK / f"part{i}.srt"
             write_srt(segments, start, end, srt)
-            out = OUT / f"short_{count:02}.mp4"
+            out = OUT / f"short_{i:02}.mp4"
+            print(f"   Part {i}/{len(parts)} bana raha hai...")
             render(src, srt, out, start, end - start, "short")
-            results.append((out, count))
-            start, count = end, count + 1
+            results.append((out, i, len(parts)))
     else:
         srt = WORK / "full.srt"
         write_srt(segments, 0, total, srt)
         out = OUT / "long_video.mp4"
         render(src, srt, out, 0, total, "long")
-        results.append((out, 0))
+        results.append((out, 0, 1))
     return results
 
 
@@ -153,7 +178,7 @@ def youtube_upload(path, title, desc):
     yt = build("youtube", "v3", credentials=creds)
     body = {
         "snippet": {"title": title[:100], "description": desc, "categoryId": "22"},
-        "status": {"privacyStatus": os.getenv("PRIVACY", "private"),
+        "status": {"privacyStatus": os.getenv("PRIVACY") or "private",
                    "selfDeclaredMadeForKids": False},
     }
     req = yt.videos().insert(
@@ -172,25 +197,39 @@ def buffer_post(text):
         print("Buffer skip: BUFFER_TOKEN / BUFFER_PROFILE_IDS nahi mila")
         return
     for pid in ids:
-        r = requests.post(
-            "https://api.bufferapp.com/1/updates/create.json",
-            data={"access_token": token, "profile_ids[]": pid, "text": text},
-            timeout=60)
-        print("Buffer:", r.status_code, r.text[:200])
+        try:
+            r = requests.post(
+                "https://api.bufferapp.com/1/updates/create.json",
+                data={"access_token": token, "profile_ids[]": pid, "text": text},
+                timeout=60)
+            print("Buffer:", r.status_code, r.text[:200])
+        except requests.RequestException as e:
+            print("Buffer error:", e)
+
+
+def part_title(base, n):
+    """'<Title> Part N #Shorts' - YouTube ki 100 akshar ki limit ke andar."""
+    suffix = f" Part {n} #Shorts"
+    return base[:100 - len(suffix)].rstrip() + suffix
 
 
 # ---------- Main ----------
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", required=True)
-    ap.add_argument("--mode", choices=["short", "long"], required=True)
+    ap.add_argument("--mode", choices=["short", "long"], default="short")
+    ap.add_argument("--title", default="", help="Apna title (khali = video ka original title)")
     ap.add_argument("--upload", action="store_true")
     a = ap.parse_args()
 
     print("1/4 Download...")
-    src, title = download(a.url)
+    src, orig_title = download(a.url)
+    base_title = clean_title(a.title) or orig_title
+    print(f"    Title: {base_title}")
+
     print("2/4 Subtitles (Whisper)...")
     segments = transcribe(src)
+
     print("3/4 Video ban raha hai...")
     videos = make_videos(src, segments, a.mode)
 
@@ -198,14 +237,25 @@ def main():
         print("Upload skip. Files 'out/' folder me hain.")
         return
 
+    need = ["YT_CLIENT_ID", "YT_CLIENT_SECRET", "YT_REFRESH_TOKEN"]
+    missing = [k for k in need if not os.getenv(k)]
+    if missing:
+        print("Upload skip: ye secrets nahi mile ->", ", ".join(missing))
+        print("Videos 'out/' folder / Artifacts me save hain.")
+        return
+
     print("4/4 Upload...")
-    for path, n in videos:
+    for path, n, total in videos:
         if a.mode == "short":
-            t = f"{title} Part {n} #Shorts"
-            d = f"{title} - Part {n}\n\n#Shorts"
+            t = part_title(base_title, n)
+            d = f"{base_title} - Part {n}/{total}\n\n#Shorts"
         else:
-            t, d = title, title
-        link = youtube_upload(path, t, d)
+            t, d = base_title[:100], base_title
+        try:
+            link = youtube_upload(path, t, d)
+        except Exception as e:                    # ek part fail ho to baaki chalte rahein
+            print(f"YouTube upload fail ({path.name}): {e}")
+            continue
         print("YouTube:", link)
         buffer_post(f"{t}\n{link}")
 
