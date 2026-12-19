@@ -19,6 +19,11 @@ on:
         description: "Har Short kitne second ka (short mode me)"
         required: false
         default: "30"
+      whisper:
+        description: "Subtitle model: tiny (sabse tez) / base (tez) / small (behtar Hindi, bahut dheema)"
+        type: choice
+        options: [tiny, base, small]
+        default: base
       upload:
         description: "YouTube + Buffer par upload karna hai?"
         type: boolean
@@ -51,6 +56,8 @@ jobs:
           VIDEO_TITLE: ${{ inputs.title }}
           MODE: ${{ inputs.mode }}
           PART_SEC: ${{ inputs.part_sec }}
+          WHISPER_MODEL: ${{ inputs.whisper }}
+          PYTHONUNBUFFERED: "1"
           UPLOAD: ${{ inputs.upload }}
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
