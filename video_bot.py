@@ -65,7 +65,24 @@ def download(url):
         raise SystemExit(
             f"Download fail hua: {e}\n"
             "Check karo: link poora hai? video public hai? (private FB video ke liye cookies.txt chahiye)")
-    return WORK / "source.mp4", clean_title(info.get("title")) or "Video"
+
+    # Asli file ka path yt-dlp se lo (direct .mp4 link par naam/extension alag ho sakta hai)
+    path = None
+    for d in info.get("requested_downloads") or []:
+        fp = d.get("filepath") or d.get("_filename")
+        if fp and Path(fp).exists():
+            path = Path(fp)
+            break
+    if path is None:                              # backup: work/ me sabse badi video file
+        cands = [f for f in WORK.glob("source.*")
+                 if f.suffix.lower() not in (".srt", ".part", ".ytdl", ".json")]
+        cands.sort(key=lambda f: f.stat().st_size, reverse=True)
+        if cands:
+            path = cands[0]
+    if path is None:
+        raise SystemExit("Download ho gaya par video file work/ folder me nahi mili.")
+    print(f"    File: {path.name} ({path.stat().st_size / 1e6:.1f} MB)")
+    return path, clean_title(info.get("title")) or "Video"
 
 
 def duration(path):
