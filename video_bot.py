@@ -33,6 +33,33 @@ OUT = Path("out")
 WORK.mkdir(exist_ok=True)
 OUT.mkdir(exist_ok=True)
 
+# ---- Apne aap jaari rakhna: state.json me yaad rehta hai ki kaunsa part agla hai ----
+STATE_FILE = Path("state.json")
+AUTO = (os.getenv("AUTO") or "").strip().lower() == "true"                  # schedule se apne aap chala
+AUTO_CONTINUE = (os.getenv("AUTO_CONTINUE") or "").strip().lower() == "true"  # haath ke run ke baad bhi jaari rakho
+SAVE_ENV_KEYS = ["PART_SEC", "LAYOUT", "CROP_FOCUS", "BGM_VOLUME", "KEEP_VOICE", "SUBTITLES",
+                 "HASHTAGS", "VIDEO_LANG", "WHISPER_MODEL", "HOOK_SIZE"]
+
+
+def load_state():
+    try:
+        return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(url, title, next_part, total, active):
+    st = {"active": bool(active), "url": url, "title": title,
+          "next_part": next_part, "total_parts": total,
+          "env": {k: os.environ[k] for k in SAVE_ENV_KEYS if k in os.environ},
+          "updated": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())}
+    STATE_FILE.write_text(json.dumps(st, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+if AUTO:   # schedule par saari settings (layout, BGM, hashtags...) state.json se aati hain
+    for _k, _v in (load_state().get("env") or {}).items():
+        os.environ[_k] = str(_v)
+
 
 def env_int(name, default):
     try:
@@ -64,6 +91,8 @@ HASHTAGS = re.sub(r"\s+", " ", os.getenv("HASHTAGS") or "").strip()
 HOOK_FILE = Path("hooks.txt")                      # upar likhi jane wali lines, har line alag
 HOOK_SIZE = env_int("HOOK_SIZE", 74)
 HOOK_FONT = os.getenv("HOOK_FONT") or FONT
+QUEUE_LIMIT = max(1, env_int("QUEUE_LIMIT", 10))   # Buffer me ek channel ki queue me kitni post aa sakti hain
+MIN_FREE = max(1, env_int("MIN_FREE", 5))          # apne aap wale run me itni jagah khali ho tabhi naya batch banao
 
 
 def run(cmd):
@@ -318,6 +347,33 @@ def part_title(base, n):
     return base[:100 - len(suffix)].rstrip() + suffix
 
 
+# ---------- Telegram sandesh ----------
+def run_url():
+    srv, repo, rid = (os.getenv("GITHUB_SERVER_URL"), os.getenv("GITHUB_REPOSITORY"),
+                      os.getenv("GITHUB_RUN_ID"))
+    return f"{srv}/{repo}/actions/runs/{rid}" if srv and repo and rid else ""
+
+
+def tg(text, failure=False):
+    """Telegram par message bhejo. Secrets na hon to chupchap chhod do; kabhi bot ko rokta nahi."""
+    token, chat = os.getenv("TELEGRAM_BOT_TOKEN"), os.getenv("TELEGRAM_CHAT_ID")
+    if not token or not chat:
+        return
+    link = run_url()
+    if link:
+        text += f"\n\nRun: {link}"
+    try:
+        r = requests.post(f"https://api.telegram.org/bot{token}/sendMessage",
+                          data={"chat_id": chat, "text": text[:3900],
+                                "disable_web_page_preview": "true"}, timeout=20)
+        if r.status_code != 200:
+            print("Telegram bhejne me dikkat:", r.status_code, r.text[:150], flush=True)
+        elif failure:
+            (WORK / "tg_sent").write_text("1")    # workflow ko pata chale ki fail ka message ja chuka
+    except requests.RequestException as e:
+        print("Telegram error:", type(e).__name__, flush=True)
+
+
 # ---------- 4. Buffer (naya GraphQL API) ----------
 BUFFER_API = "https://api.buffer.com"
 BUFFER_UPLOAD = "https://uploads.buffer.com/uploads"
@@ -352,6 +408,20 @@ def buffer_org_id():
 def buffer_channels(org):
     q = "query { channels(input: { organizationId: %s }) { id name service } }" % json.dumps(org)
     return gql(q)["channels"]
+
+
+def queue_free(org, channels):
+    """Har channel ki queue me kitni jagah khali hai; sabse bhare channel ke hisaab se."""
+    free = []
+    for ch in channels:
+        q = ("query { posts(first: 50, input: { organizationId: %s, "
+             "filter: { status: [scheduled], channelIds: [%s] } }) "
+             "{ edges { node { id } } } }") % (json.dumps(org), json.dumps(ch["id"]))
+        n = len(gql(q)["posts"]["edges"])
+        print(f"    Buffer queue - {ch.get('name') or ch['id']}: {n} post baaki, "
+              f"{max(0, QUEUE_LIMIT - n)} jagah khali", flush=True)
+        free.append(max(0, QUEUE_LIMIT - n))
+    return min(free) if free else 0
 
 
 def b64(s):
@@ -464,12 +534,24 @@ def write_summary(lines):
 
 # ---------- Main ----------
 def main():
+    global START_PART, MAX_PARTS
     ap = argparse.ArgumentParser()
-    ap.add_argument("--url", required=True)
+    ap.add_argument("--url", default="")
     ap.add_argument("--mode", choices=["short", "long"], default="short")
     ap.add_argument("--title", default="", help="Apna title (khali = video ka original title)")
     ap.add_argument("--upload", action="store_true", help="Buffer queue me bhi daalo")
     a = ap.parse_args()
+
+    if AUTO:
+        st = load_state()
+        if not st.get("active") or not st.get("url"):
+            print("Auto: koi chalu video nahi (state.json nahi hai ya active=false). Kuch nahi karna.")
+            return
+        a.url, a.title, a.mode, a.upload = st["url"], st.get("title", ""), "short", True
+        START_PART = max(1, int(st.get("next_part") or 1))
+        print(f"Auto: video jaari - part {START_PART} se aage ({st.get('updated', '')})", flush=True)
+    elif not a.url.strip():
+        raise SystemExit("--url chahiye (video ka poora link).")
 
     # Buffer ke secrets pehle hi check karo, taaki video banane ke baad pata na chale
     channels, org = [], None
@@ -490,6 +572,25 @@ def main():
         if not channels:
             raise SystemExit("BUFFER_CHANNEL_IDS me koi sahi channel nahi mila.")
         print("Buffer channels:", ", ".join(f"{c['name']} ({c['service']})" for c in channels), flush=True)
+
+        # Buffer ki queue dekho: jagah ho tabhi video banao (fizool download/render se bacho)
+        try:
+            free = queue_free(org, channels)
+        except RuntimeError as e:
+            if AUTO:
+                raise SystemExit(f"Buffer queue check fail hua: {e}")
+            print(f"Chetavani: queue check nahi ho paya ({e}). Bina limit ke aage badh raha hoon.", flush=True)
+            free = None
+        if free is not None:
+            if AUTO and free < MIN_FREE:
+                print(f"Queue me abhi {free} jagah khali hai (kam se kam {MIN_FREE} chahiye). Abhi kuch banana nahi.", flush=True)
+                return
+            if free <= 0:
+                print("Buffer queue bhari hai. Pehle kuch post hone do ya queue khali karo.", flush=True)
+                return
+            if a.mode == "short":
+                MAX_PARTS = free if MAX_PARTS == 0 else min(MAX_PARTS, free)
+                print(f"    Is run me max {MAX_PARTS} parts (queue ki jagah ke hisaab se).", flush=True)
 
     print("1/4 Download...", flush=True)
     src, orig_title = download(a.url)
@@ -563,6 +664,29 @@ def main():
             summary.append("- Saare parts ho gaye.")
         if failed:
             summary.append(f"- Part {stopped_at} Buffer me nahi gaya. Buffer queue khali karke `start_part` = {stopped_at} se phir chalao.")
+        if a.upload and (AUTO or AUTO_CONTINUE):
+            save_state(a.url.strip(), a.title, next_start, n_total, remaining > 0)
+            summary.append("- Auto-jaari: " + (f"chalu, agla part {next_start}" if remaining > 0
+                                               else "video poori ho gayi, band"))
+
+        # ---- Telegram ----
+        done_to = (stopped_at - 1) if stopped_at else last
+        names = ", ".join(c["service"].capitalize() for c in channels)
+        if not a.upload:
+            tg(f"🎬 {base_title}: part {START_PART} se {done_to} ban gaye (Artifacts me). Buffer me nahi daale.")
+        elif failed:
+            got = f"Part {START_PART} se {done_to} chale gaye. " if done_to >= START_PART else ""
+            tg(f"⚠️ {base_title}: part {stopped_at} Buffer me nahi gaya (queue bhari ya Buffer error). "
+               f"{got}Agla run part {stopped_at} se phir koshish karega.", failure=True)
+        else:
+            msg = f"✅ {base_title}: part {START_PART} se {done_to} Buffer queue me gaye ({names})."
+            if remaining > 0:
+                msg += f"\nAgla part {next_start}, baaki {remaining} (kul {n_total})."
+            else:
+                msg += f"\n🎉 Saare {n_total} parts ho gaye."
+                if AUTO or AUTO_CONTINUE:
+                    msg += "\nAuto band. Nayi video ka link daalkar Video Bot chalao."
+            tg(msg)
     else:
         srt = None
         if SUBTITLES:
@@ -578,6 +702,12 @@ def main():
                 ok = 0
             failed = ok == 0
         summary.append("### Video Bot result\n- Long video ban gayi.")
+        if not a.upload:
+            tg(f"🎬 {base_title}: long video ban gayi (Artifacts me).")
+        elif failed:
+            tg(f"⚠️ {base_title}: long video Buffer me nahi gayi.", failure=True)
+        else:
+            tg(f"✅ {base_title}: long video Buffer queue me gayi.")
 
     if not a.upload:
         print("Buffer skip (upload band hai). Files 'out/' folder / Artifacts me hain.", flush=True)
@@ -589,4 +719,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit as e:
+        if isinstance(e.code, str):               # hamare saaf error sandesh (galat link, download fail...)
+            tg("❌ Video Bot ruka: " + e.code[:600], failure=True)
+        raise
