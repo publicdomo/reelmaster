@@ -28,10 +28,18 @@ on:
         required: false
         default: "10"
       layout:
-        description: "wide_square = 16:9 parde me beech me 1:1 video (side me blur) / vertical = seedha 9:16"
+        description: "reel_square = kala 9:16 parda, beech me 1:1 scene, upar hook line / wide_square = 16:9 / vertical = seedha 9:16"
         type: choice
-        options: [wide_square, vertical]
-        default: wide_square
+        options: [reel_square, wide_square, vertical]
+        default: reel_square
+      subtitles:
+        description: "Bolne wale subtitles bhi chhapne hain? (band = Whisper chalega hi nahi, run bahut tez)"
+        type: boolean
+        default: false
+      hashtags:
+        description: "Buffer caption me jode jane wale hashtags, jaise: #southmovie #viralmovie"
+        required: false
+        default: ""
       crop_focus:
         description: "9:16 se 1:1 kaatte waqt kahan ka hissa rakhna hai (upar = chehre wala hissa)"
         type: choice
@@ -45,6 +53,11 @@ on:
         description: "Video ki asli awaaz rakhni hai? (band = sirf BGM)"
         type: boolean
         default: true
+      language:
+        description: "Subtitle ki bhasha: hi = Hindi (Devanagari me), en = English, ur = Urdu, auto = apne aap"
+        type: choice
+        options: [hi, en, ur, auto]
+        default: hi
       whisper:
         description: "Subtitle model: tiny (sabse tez) / base (tez) / small (behtar Hindi, bahut dheema)"
         type: choice
@@ -84,7 +97,10 @@ jobs:
           START_PART: ${{ inputs.start_part }}
           MAX_PARTS: ${{ inputs.max_parts }}
           WHISPER_MODEL: ${{ inputs.whisper }}
+          VIDEO_LANG: ${{ inputs.language }}
           LAYOUT: ${{ inputs.layout }}
+          SUBTITLES: ${{ inputs.subtitles }}
+          HASHTAGS: ${{ inputs.hashtags }}
           CROP_FOCUS: ${{ inputs.crop_focus }}
           BGM_VOLUME: ${{ inputs.bgm_volume }}
           KEEP_VOICE: ${{ inputs.keep_voice }}
