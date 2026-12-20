@@ -46,17 +46,24 @@ START_PART = max(1, env_int("START_PART", 1))   # kaunse part number se shuru ka
 MAX_PARTS = max(0, env_int("MAX_PARTS", 10))    # ek run me kitne parts (0 = saare)
 MIN_TAIL = 5                              # isse chhota bacha tukda pichhle part me jod diya jata hai
 WHISPER_MODEL = os.getenv("WHISPER_MODEL") or "small"
-LANG = os.getenv("VIDEO_LANG") or None    # "hi" / "en" / khali = auto
+_lang = (os.getenv("VIDEO_LANG") or "").strip().lower()
+LANG = None if _lang in ("", "auto") else _lang   # "hi" = Hindi (Devanagari), "en", "ur" ... / auto
 FONT = "Noto Sans Devanagari"
 
-# Video ka rup: "wide_square" = 16:9 parde me beech me 1:1 video (side me blur), "vertical" = 9:16
-LAYOUT = (os.getenv("LAYOUT") or "wide_square").strip()
+# Video ka rup: "reel_square" = kala 9:16 parda, beech me 1:1 video, upar hook line
+#               "wide_square" = 16:9 parde me beech me 1:1 video (side me blur), "vertical" = seedha 9:16
+LAYOUT = (os.getenv("LAYOUT") or "reel_square").strip()
 # 9:16 video se 1:1 kaatte waqt kahan se kaate: center / upar / neeche
 CROP_FOCUS = {"center": 0.5, "upar": 0.2, "neeche": 0.8}.get((os.getenv("CROP_FOCUS") or "center").strip(), 0.5)
 # Background music: repo ke bgm/ folder me mp3/m4a/wav daalo
 BGM_DIR = Path("bgm")
 BGM_VOLUME = min(100, max(0, env_int("BGM_VOLUME", 20)))       # 0 = band
 KEEP_VOICE = (os.getenv("KEEP_VOICE") or "true").strip().lower() != "false"
+SUBTITLES = (os.getenv("SUBTITLES") or "false").strip().lower() == "true"   # band = Whisper chalta hi nahi (tez)
+HASHTAGS = re.sub(r"\s+", " ", os.getenv("HASHTAGS") or "").strip()
+HOOK_FILE = Path("hooks.txt")                      # upar likhi jane wali lines, har line alag
+HOOK_SIZE = env_int("HOOK_SIZE", 74)
+HOOK_FONT = os.getenv("HOOK_FONT") or FONT
 
 
 def run(cmd):
@@ -179,8 +186,77 @@ def pick_bgm(n):
     return files[(n - 1) % len(files)] if files else None
 
 
-def render(src, srt, out, start, length, mode, bgm=None):
-    if mode == "short" and LAYOUT == "wide_square":
+EMOJI_RE = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F]")
+
+
+def strip_emoji(t):
+    """Video par emoji nahi chhapte (khali dibbe ban jate hain), isliye hata do."""
+    return re.sub(r"\s+", " ", EMOJI_RE.sub("", t)).strip()
+
+
+def load_hooks():
+    if not HOOK_FILE.exists():
+        return []
+    out = []
+    for line in HOOK_FILE.read_text(encoding="utf-8").splitlines():
+        line = re.sub(r"^\s*\d+[.)]\s*", "", line).strip()   # shuru ka "1." hata do
+        if line and not line.startswith("#"):
+            out.append(line)
+    return out
+
+
+HOOKS = load_hooks()
+
+
+def hook_for(n):
+    """Part n ke liye upar ki line (baari-baari se)."""
+    return HOOKS[(n - 1) % len(HOOKS)] if HOOKS else None
+
+
+def make_caption(base, n, hook):
+    """Buffer post ka text: hook (emoji ke sath) + 'Title Part N' + hashtags."""
+    parts = []
+    if hook:
+        parts.append(hook)
+    parts.append(f"{base} Part {n}")
+    if HASHTAGS:
+        parts.append(HASHTAGS)
+    return "\n\n".join(parts)[:2000]
+
+
+def write_hook_ass(text, path, length):
+    """Upar ki bold line: 1080x1920 ke hisaab se, scene ke thik upar, left se shuru, lambi ho to line tut jati hai."""
+    text = text.replace("\\", "").replace("{", "(").replace("}", ")")
+    Path(path).write_text(f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+WrapStyle: 0
+
+[V4+ Styles]
+Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding
+Style: Hook,{HOOK_FONT},{HOOK_SIZE},&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,1,60,60,1550,1
+
+[Events]
+Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
+Dialogue: 0,0:00:00.00,0:{int(length // 60):02}:{length % 60:05.2f},Hook,,0,0,0,,{text}
+""", encoding="utf-8")
+
+
+def sub_filter(srt, st):
+    return f",subtitles={srt}:force_style='{st}'" if srt else ""
+
+
+def render(src, srt, out, start, length, mode, bgm=None, hook_ass=None):
+    if mode == "short" and LAYOUT == "reel_square":
+        # kala 9:16 parda: beech me 1:1 scene (y=420..1500), upar hook line, neeche khali
+        st = style(9, 36) + ",MarginL=21,MarginR=21"
+        vgraph = ("[0:v]scale=1080:1080:force_original_aspect_ratio=increase,"
+                  f"crop=1080:1080:(iw-1080)/2:(ih-1080)*{CROP_FOCUS},"
+                  "pad=1080:1920:0:420:black"
+                  + (f",ass={hook_ass}" if hook_ass else "")
+                  + sub_filter(srt, st) + "[v]")
+    elif mode == "short" and LAYOUT == "wide_square":
         # 16:9 parda: beech me 1:1 video, dono taraf usi video ka blur
         st = style(14, 40) + ",MarginL=84,MarginR=84"
         vgraph = (
@@ -189,15 +265,15 @@ def render(src, srt, out, start, length, mode, bgm=None):
             "boxblur=8:2,scale=1920:1080[bgb];"
             "[fg]scale=1080:1080:force_original_aspect_ratio=increase,"
             f"crop=1080:1080:(iw-1080)/2:(ih-1080)*{CROP_FOCUS}[sq];"
-            f"[bgb][sq]overlay=(W-w)/2:(H-h)/2,subtitles={srt}:force_style='{st}'[v]")
+            "[bgb][sq]overlay=(W-w)/2:(H-h)/2" + sub_filter(srt, st) + "[v]")
     elif mode == "short":
         st = style(14, 70)
         vgraph = ("[0:v]scale=1080:1920:force_original_aspect_ratio=increase,"
-                  f"crop=1080:1920,subtitles={srt}:force_style='{st}'[v]")
+                  "crop=1080:1920" + sub_filter(srt, st) + "[v]")
     else:
         st = style(12, 20)
         vgraph = ("[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,"
-                  f"pad=1920:1080:(ow-iw)/2:(oh-ih)/2,subtitles={srt}:force_style='{st}'[v]")
+                  "pad=1920:1080:(ow-iw)/2:(oh-ih)/2" + sub_filter(srt, st) + "[v]")
 
     cmd = ["ffmpeg", "-y", "-loglevel", "error",
            "-ss", str(start), "-t", str(length), "-i", str(src)]
@@ -309,9 +385,9 @@ def buffer_upload(path, org):
 
 
 def meta_for(service, mode):
-    # Instagram: short = reel. Facebook Reel sirf 9:16 leta hai, isliye 16:9 layout par normal video.
+    # Instagram: short = reel. Facebook Reel sirf 9:16 leta hai, isliye 16:9 layout (wide_square) par normal video.
     ig = "reel" if mode == "short" else "post"
-    fb = "reel" if (mode == "short" and LAYOUT == "vertical") else "post"
+    fb = "reel" if (mode == "short" and LAYOUT in ("vertical", "reel_square")) else "post"
     if service == "instagram":
         return f"instagram: {{ type: {ig}, shouldShareToFeed: true }}"
     if service == "facebook":
@@ -420,8 +496,14 @@ def main():
     base_title = clean_title(a.title) or orig_title
     print(f"    Title: {base_title}", flush=True)
 
-    print("2/4 Subtitles (Whisper)...", flush=True)
-    segments = transcribe(src)
+    if SUBTITLES:
+        print("2/4 Subtitles (Whisper)...", flush=True)
+        segments = transcribe(src)
+    else:
+        print("2/4 Subtitles band hain -> Whisper skip (tez).", flush=True)
+        segments = []
+    if LAYOUT == "reel_square":
+        print(f"    Upar ki lines (hooks.txt): {len(HOOKS)}", flush=True)
 
     print("3/4 Video ban raha hai...", flush=True)
     total = duration(src)
@@ -442,17 +524,25 @@ def main():
         stopped_at = None
         while n <= last:
             s, e = parts[n - 1]
-            srt = WORK / f"part{n}.srt"
-            write_srt(segments, s, e, srt)
+            srt = None
+            if SUBTITLES:
+                srt = WORK / f"part{n}.srt"
+                write_srt(segments, s, e, srt)
+            hook = hook_for(n)
+            hook_ass = None
+            if hook and LAYOUT == "reel_square":
+                hook_ass = WORK / f"hook{n}.ass"
+                write_hook_ass(strip_emoji(hook), hook_ass, e - s)
+                print(f"    Upar ki line: {strip_emoji(hook)}", flush=True)
             out = OUT / f"short_{n:02}.mp4"
             print(f"   Part {n}/{n_total} bana raha hai...", flush=True)
             bgm = pick_bgm(n)
             if bgm:
                 print(f"    BGM: {bgm.name} ({BGM_VOLUME}%)", flush=True)
-            render(src, srt, out, s, e - s, "short", bgm)
+            render(src, srt, out, s, e - s, "short", bgm, hook_ass)
             if a.upload:
                 try:
-                    ok = post_part(out, part_title(base_title, n), channels, org, "short")
+                    ok = post_part(out, make_caption(base_title, n, hook), channels, org, "short")
                 except Exception as ex:
                     print(f"    Buffer error part {n}: {ex}", flush=True)
                     ok = 0
@@ -474,8 +564,10 @@ def main():
         if failed:
             summary.append(f"- Part {stopped_at} Buffer me nahi gaya. Buffer queue khali karke `start_part` = {stopped_at} se phir chalao.")
     else:
-        srt = WORK / "full.srt"
-        write_srt(segments, 0, total, srt)
+        srt = None
+        if SUBTITLES:
+            srt = WORK / "full.srt"
+            write_srt(segments, 0, total, srt)
         out = OUT / "long_video.mp4"
         render(src, srt, out, 0, total, "long", pick_bgm(1))
         if a.upload:
