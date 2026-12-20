@@ -1,6 +1,10 @@
 name: Video Bot
 
 on:
+  # Apne aap: har 6 ghante me jaagta hai, Buffer ki queue dekhta hai, jagah ho to agle parts banakar daal deta hai.
+  # (Time UTC me hai. Badalna ho to cron badlo, jaise "0 */3 * * *" = har 3 ghante)
+  schedule:
+    - cron: "15 */6 * * *"
   workflow_dispatch:
     inputs:
       url:
@@ -20,11 +24,11 @@ on:
         required: false
         default: "30"
       start_part:
-        description: "Kaunse part number se shuru karna hai (pehli baar 1; agli baar run ke aakhir me bataya number)"
+        description: "Kaunse part number se shuru karna hai (pehli baar 1)"
         required: false
         default: "1"
       max_parts:
-        description: "Is run me kitne parts banane hain (Buffer queue ke liye 10; 0 = saare)"
+        description: "Is run me kitne parts banane hain (0 = saare). Buffer queue me jagah se zyada nahi banenge"
         required: false
         default: "10"
       layout:
@@ -63,10 +67,23 @@ on:
         type: choice
         options: [tiny, base, small]
         default: base
+      auto_continue:
+        description: "Upload ke baad ye video apne aap aage jaari rakhni hai? (Buffer queue khali hote hi agle parts ban jayenge)"
+        type: boolean
+        default: true
       upload:
         description: "Buffer queue me daalna hai? (Instagram + Facebook)"
         type: boolean
         default: false
+
+# state.json (progress) wapas repo me likhne ke liye
+permissions:
+  contents: write
+
+# do run ek sath na chalein (nahi to ek hi part do baar post ho sakta hai)
+concurrency:
+  group: video-bot
+  cancel-in-progress: false
 
 jobs:
   run:
@@ -90,9 +107,11 @@ jobs:
 
       - name: Bot chalao
         env:
+          AUTO: ${{ github.event_name == 'schedule' }}
+          AUTO_CONTINUE: ${{ inputs.auto_continue }}
           VIDEO_URL: ${{ inputs.url }}
           VIDEO_TITLE: ${{ inputs.title }}
-          MODE: ${{ inputs.mode }}
+          MODE: ${{ inputs.mode || 'short' }}
           PART_SEC: ${{ inputs.part_sec }}
           START_PART: ${{ inputs.start_part }}
           MAX_PARTS: ${{ inputs.max_parts }}
@@ -105,13 +124,45 @@ jobs:
           BGM_VOLUME: ${{ inputs.bgm_volume }}
           KEEP_VOICE: ${{ inputs.keep_voice }}
           UPLOAD: ${{ inputs.upload }}
+          QUEUE_LIMIT: "10"   # Buffer me ek channel ki queue me kitni post aa sakti hain
+          MIN_FREE: "5"       # apne aap wale run me itni jagah khali ho tabhi naya batch banao
           BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
           BUFFER_CHANNEL_IDS: ${{ secrets.BUFFER_CHANNEL_IDS }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           PYTHONUNBUFFERED: "1"
         run: |
           UP=""
           if [ "$UPLOAD" = "true" ]; then UP="--upload"; fi
           python video_bot.py --url "$VIDEO_URL" --title "$VIDEO_TITLE" --mode "$MODE" $UP
+
+      - name: Progress save karo (state.json)
+        if: always()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ -f state.json ]; then
+            git config user.name "video-bot"
+            git config user.email "video-bot@users.noreply.github.com"
+            git add state.json
+            if git diff --cached --quiet; then
+              echo "state.json me koi badlav nahi"
+            else
+              git commit -m "Video Bot: progress update"
+              for i in 1 2 3; do
+                git pull --rebase --autostash && git push && exit 0
+                echo "push fail, phir koshish ($i)"; sleep 5
+              done
+              echo "::error::state.json repo me save nahi ho paya! Agla run wahi parts dobara post kar sakta hai - state.json haath se check karo."
+              if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; then
+                curl -s -o /dev/null "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+                  --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+                  --data-urlencode "text=🚨 Video Bot: progress (state.json) repo me save nahi hua! Agla run wahi parts dobara post kar sakta hai. state.json haath se check karo. ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+              fi
+              exit 1
+            fi
+          fi
 
       - name: Videos save karo
         if: always()
@@ -120,3 +171,16 @@ jobs:
           name: videos
           path: out/*.mp4
           if-no-files-found: ignore
+
+      - name: Fail hone par Telegram
+        if: failure()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          # bot ne agar apna khud ka (wajah wala) message bhej diya ho to dobara nahi
+          if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ] && [ ! -f work/tg_sent ]; then
+            curl -s -o /dev/null "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+              --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+              --data-urlencode "text=❌ Video Bot me error aaya. Log dekho: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          fi
