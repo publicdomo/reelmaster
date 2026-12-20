@@ -49,6 +49,15 @@ WHISPER_MODEL = os.getenv("WHISPER_MODEL") or "small"
 LANG = os.getenv("VIDEO_LANG") or None    # "hi" / "en" / khali = auto
 FONT = "Noto Sans Devanagari"
 
+# Video ka rup: "wide_square" = 16:9 parde me beech me 1:1 video (side me blur), "vertical" = 9:16
+LAYOUT = (os.getenv("LAYOUT") or "wide_square").strip()
+# 9:16 video se 1:1 kaatte waqt kahan se kaate: center / upar / neeche
+CROP_FOCUS = {"center": 0.5, "upar": 0.2, "neeche": 0.8}.get((os.getenv("CROP_FOCUS") or "center").strip(), 0.5)
+# Background music: repo ke bgm/ folder me mp3/m4a/wav daalo
+BGM_DIR = Path("bgm")
+BGM_VOLUME = min(100, max(0, env_int("BGM_VOLUME", 20)))       # 0 = band
+KEEP_VOICE = (os.getenv("KEEP_VOICE") or "true").strip().lower() != "false"
+
 
 def run(cmd):
     subprocess.run(cmd, check=True)
@@ -154,21 +163,63 @@ def style(size, margin):
             f"Alignment=2,MarginV={margin}")
 
 
-def render(src, srt, out, start, length, mode):
-    if mode == "short":
-        # kisi bhi size ki video ko 9:16 (1080x1920) me bharo, beech se crop
-        vf = ("scale=1080:1920:force_original_aspect_ratio=increase,"
-              "crop=1080:1920")
+def has_audio(path):
+    out = subprocess.check_output([
+        "ffprobe", "-v", "error", "-select_streams", "a",
+        "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(path)])
+    return bool(out.strip())
+
+
+def pick_bgm(n):
+    """bgm/ folder me jitne gaane hain, part number ke hisaab se baari-baari se ek chuno."""
+    if BGM_VOLUME <= 0 or not BGM_DIR.is_dir():
+        return None
+    files = sorted(f for f in BGM_DIR.iterdir()
+                   if f.suffix.lower() in (".mp3", ".m4a", ".wav", ".aac", ".ogg"))
+    return files[(n - 1) % len(files)] if files else None
+
+
+def render(src, srt, out, start, length, mode, bgm=None):
+    if mode == "short" and LAYOUT == "wide_square":
+        # 16:9 parda: beech me 1:1 video, dono taraf usi video ka blur
+        st = style(14, 40) + ",MarginL=84,MarginR=84"
+        vgraph = (
+            "[0:v]split[bg][fg];"
+            "[bg]scale=480:270:force_original_aspect_ratio=increase,crop=480:270,"
+            "boxblur=8:2,scale=1920:1080[bgb];"
+            "[fg]scale=1080:1080:force_original_aspect_ratio=increase,"
+            f"crop=1080:1080:(iw-1080)/2:(ih-1080)*{CROP_FOCUS}[sq];"
+            f"[bgb][sq]overlay=(W-w)/2:(H-h)/2,subtitles={srt}:force_style='{st}'[v]")
+    elif mode == "short":
         st = style(14, 70)
+        vgraph = ("[0:v]scale=1080:1920:force_original_aspect_ratio=increase,"
+                  f"crop=1080:1920,subtitles={srt}:force_style='{st}'[v]")
     else:
-        vf = ("scale=1920:1080:force_original_aspect_ratio=decrease,"
-              "pad=1920:1080:(ow-iw)/2:(oh-ih)/2")
         st = style(12, 20)
-    vf += f",subtitles={srt}:force_style='{st}'"
-    run(["ffmpeg", "-y", "-loglevel", "error",
-         "-ss", str(start), "-t", str(length), "-i", str(src),
-         "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-         "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(out)])
+        vgraph = ("[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,"
+                  f"pad=1920:1080:(ow-iw)/2:(oh-ih)/2,subtitles={srt}:force_style='{st}'[v]")
+
+    cmd = ["ffmpeg", "-y", "-loglevel", "error",
+           "-ss", str(start), "-t", str(length), "-i", str(src)]
+    voice = has_audio(src) and KEEP_VOICE
+    if bgm:
+        cmd += ["-stream_loop", "-1", "-i", str(bgm)]
+        vol = BGM_VOLUME / 100 if voice else max(BGM_VOLUME, 70) / 100   # sirf gaana ho to thoda tez
+        fade_out = max(0.0, length - 1.0)
+        agraph = (f"[1:a]volume={vol},afade=t=in:d=1,"
+                  f"afade=t=out:st={fade_out:.2f}:d=1[bgm]")
+        if voice:
+            agraph += ";[0:a][bgm]amix=inputs=2:duration=first:normalize=0[a]"
+        else:
+            agraph += ";[bgm]anull[a]"
+        cmd += ["-filter_complex", vgraph + ";" + agraph, "-map", "[v]", "-map", "[a]"]
+    else:
+        cmd += ["-filter_complex", vgraph, "-map", "[v]"]
+        cmd += ["-map", "0:a?"] if KEEP_VOICE else ["-an"]
+    cmd += ["-t", str(length), "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+            "-movflags", "+faststart", str(out)]
+    run(cmd)
 
 
 def split_points(total, part_sec):
@@ -258,11 +309,13 @@ def buffer_upload(path, org):
 
 
 def meta_for(service, mode):
-    kind = "reel" if mode == "short" else "post"
+    # Instagram: short = reel. Facebook Reel sirf 9:16 leta hai, isliye 16:9 layout par normal video.
+    ig = "reel" if mode == "short" else "post"
+    fb = "reel" if (mode == "short" and LAYOUT == "vertical") else "post"
     if service == "instagram":
-        return f"instagram: {{ type: {kind}, shouldShareToFeed: true }}"
+        return f"instagram: {{ type: {ig}, shouldShareToFeed: true }}"
     if service == "facebook":
-        return f"facebook: {{ type: {kind} }}"
+        return f"facebook: {{ type: {fb} }}"
     return ""
 
 
@@ -393,7 +446,10 @@ def main():
             write_srt(segments, s, e, srt)
             out = OUT / f"short_{n:02}.mp4"
             print(f"   Part {n}/{n_total} bana raha hai...", flush=True)
-            render(src, srt, out, s, e - s, "short")
+            bgm = pick_bgm(n)
+            if bgm:
+                print(f"    BGM: {bgm.name} ({BGM_VOLUME}%)", flush=True)
+            render(src, srt, out, s, e - s, "short", bgm)
             if a.upload:
                 try:
                     ok = post_part(out, part_title(base_title, n), channels, org, "short")
@@ -421,7 +477,7 @@ def main():
         srt = WORK / "full.srt"
         write_srt(segments, 0, total, srt)
         out = OUT / "long_video.mp4"
-        render(src, srt, out, 0, total, "long")
+        render(src, srt, out, 0, total, "long", pick_bgm(1))
         if a.upload:
             try:
                 ok = post_part(out, base_title[:100], channels, org, "long")
