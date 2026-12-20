@@ -27,6 +27,24 @@ on:
         description: "Is run me kitne parts banane hain (Buffer queue ke liye 10; 0 = saare)"
         required: false
         default: "10"
+      layout:
+        description: "wide_square = 16:9 parde me beech me 1:1 video (side me blur) / vertical = seedha 9:16"
+        type: choice
+        options: [wide_square, vertical]
+        default: wide_square
+      crop_focus:
+        description: "9:16 se 1:1 kaatte waqt kahan ka hissa rakhna hai (upar = chehre wala hissa)"
+        type: choice
+        options: [center, upar, neeche]
+        default: center
+      bgm_volume:
+        description: "Background music ki awaaz 0-100 (0 = band). Gaane repo ke bgm/ folder me rakho"
+        required: false
+        default: "20"
+      keep_voice:
+        description: "Video ki asli awaaz rakhni hai? (band = sirf BGM)"
+        type: boolean
+        default: true
       whisper:
         description: "Subtitle model: tiny (sabse tez) / base (tez) / small (behtar Hindi, bahut dheema)"
         type: choice
@@ -66,6 +84,10 @@ jobs:
           START_PART: ${{ inputs.start_part }}
           MAX_PARTS: ${{ inputs.max_parts }}
           WHISPER_MODEL: ${{ inputs.whisper }}
+          LAYOUT: ${{ inputs.layout }}
+          CROP_FOCUS: ${{ inputs.crop_focus }}
+          BGM_VOLUME: ${{ inputs.bgm_volume }}
+          KEEP_VOICE: ${{ inputs.keep_voice }}
           UPLOAD: ${{ inputs.upload }}
           BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
           BUFFER_CHANNEL_IDS: ${{ secrets.BUFFER_CHANNEL_IDS }}
