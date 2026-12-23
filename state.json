@@ -1,0 +1,19 @@
+{
+  "active": true,
+  "url": "https://github.com/publicdomo/reelmaster/releases/download/v1/vidssave.com.Facebook_1795683616966.720p.mp4",
+  "title": "comedy seen ",
+  "next_part": 11,
+  "total_parts": 18,
+  "env": {
+    "PART_SEC": "30",
+    "LAYOUT": "reel_square",
+    "CROP_FOCUS": "center",
+    "BGM_VOLUME": "20",
+    "KEEP_VOICE": "true",
+    "SUBTITLES": "false",
+    "HASHTAGS": "",
+    "VIDEO_LANG": "hi",
+    "WHISPER_MODEL": "base"
+  },
+  "updated": "2026-12-23 02:00 UTC"
+}
